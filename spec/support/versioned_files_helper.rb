@@ -14,7 +14,7 @@ def write_version(content_path:, versions_path:, cocina_object:,
   end
   FileUtils.mkdir_p(versions_path)
   File.write("#{versions_path}/cocina.#{version}.json", cocina_object.to_json)
-  File.write("#{versions_path}/public.#{version}.xml", PublicXmlWriter.generate(cocina_object))
+  File.write("#{versions_path}/public.#{version}.xml", Publish::PublicXmlService.generate(cocina_object))
   File.write("#{versions_path}/versions.json", { versions: { version => { state: 'available', date: version_metadata.date.iso8601 } }, head: version }.to_json)
 end
 

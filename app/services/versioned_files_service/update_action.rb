@@ -76,7 +76,7 @@ class VersionedFilesService
     end
 
     def public_xml
-      @public_xml ||= PublicXmlWriter.generate(cocina)
+      @public_xml ||= Publish::PublicXmlService.generate(cocina)
     end
 
     def check_file_transfers!

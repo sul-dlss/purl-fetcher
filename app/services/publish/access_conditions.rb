@@ -2,7 +2,7 @@
 
 module Publish
   # Add accessConditions to the public MODS that we publish to PURL.
-  # These are derived from the rightsMetadata and are consumed by the
+  # These are derived from the cocina access and are consumed by the
   # Searchworks item view via the mods_display gem.
   class AccessConditions
     # @param [Nokogiri::XML] public_mods

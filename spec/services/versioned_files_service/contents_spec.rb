@@ -3,105 +3,76 @@
 require 'rails_helper'
 
 RSpec.describe VersionedFilesService::Contents do
-  let(:service) { described_class.new(paths: paths) }
-  let(:paths) { VersionedFilesService::Paths.new(druid: druid) }
+  let(:service) { described_class.new(object_store:) }
+  let(:object_store) { ObjectStore.new(druid:) }
   let(:druid) { 'druid:bc123df4567' }
-  let(:content_path_for) { Pathname.new(content_pathname).join(md5) }
-  let(:content_pathname) { 'tmp/stacks_contents_spec/bc/123/df/4567/bc123df4567/content' }
   let(:md5) { '41446aec93ba8d401a33b46679a7dcaa' }
   let(:source_contents) { 'the quick brown fox' }
   let(:source_path) { Pathname.new('tmp/transfer_contents_spec/source') }
-  let(:temp_path) { "#{content_path_for}.tmp" }
+  let(:s3_bucket) { Aws::S3::Bucket.new(Settings.s3.bucket, client: S3ClientFactory.create_client) }
 
   before do
-    allow(Settings.filesystems).to receive(:stacks_root).and_return('tmp/stacks_contents_spec')
-    FileUtils.rm_rf('tmp/stacks_contents_spec')
     FileUtils.rm_rf('tmp/transfer_contents_spec')
     FileUtils.mkdir_p(source_path.dirname)
     File.write(source_path, source_contents)
   end
 
   after do
-    FileUtils.rm_rf('tmp/stacks_contents_spec')
     FileUtils.rm_rf('tmp/transfer_contents_spec')
+    s3_bucket.clear!
   end
 
   describe '#move_content' do
     subject(:move) { service.move_content(md5:, source_path:) }
 
-    context 'when the destination does not exist' do
-      it 'moves the source into the content path' do
-        move
-        expect(File.read(content_path_for)).to eq(source_contents)
+    it 'uploads the source to the content path' do
+      move
+      expect(read_file("bc/123/df/4567/bc123df4567/content/#{md5}")).to eq(source_contents)
+    end
+
+    it 'removes the source file' do
+      move
+      expect(File.exist?(source_path)).to be false
+    end
+
+    context 'when the source is larger than the multipart threshold' do
+      let(:source_contents) { 'a' * 6.megabytes }
+      let(:s3_client) { S3ClientFactory.create_client }
+
+      before do
+        stub_const('Aws::S3::FileUploader::DEFAULT_MULTIPART_THRESHOLD', 5.megabytes)
+        allow(S3ClientFactory).to receive(:create_client).and_return(s3_client)
+        allow(s3_client).to receive(:create_multipart_upload).and_call_original
       end
 
-      it 'removes the source file' do
+      it 'uploads the source in parts' do
         move
-        expect(File.exist?(source_path)).to be false
-      end
-
-      it 'does not leave a temp file behind' do
-        move
-        expect(File.exist?(temp_path)).to be false
+        expect(s3_client).to have_received(:create_multipart_upload)
+        expect(read_file("bc/123/df/4567/bc123df4567/content/#{md5}")).to eq(source_contents)
       end
     end
 
-    context 'when the destination already exists' do
+    context 'when the content already exists' do
       before do
-        FileUtils.mkdir_p(content_path_for.dirname)
-        File.write(content_path_for, 'already here')
+        write_content(object_store:, md5:, content: 'already here')
+        allow(Honeybadger).to receive(:notify)
       end
 
-      it 'does not overwrite the existing destination' do
+      it 'does not overwrite the existing content' do
         move
-        expect(File.read(content_path_for)).to eq('already here')
+        expect(read_file("bc/123/df/4567/bc123df4567/content/#{md5}")).to eq('already here')
       end
 
-      it 'does not remove the source' do
+      it 'does not remove the source and notifies Honeybadger' do
         move
         expect(File.exist?(source_path)).to be true
-      end
-
-      it 'does not leave a temp file behind' do
-        move
-        expect(File.exist?(temp_path)).to be false
+        expect(Honeybadger).to have_received(:notify)
       end
     end
 
-    context 'when a temp file from a prior interrupted run exists' do
+    context 'when the upload fails' do
       before do
-        FileUtils.mkdir_p(content_path_for.dirname)
-        File.write(temp_path, 'partial garbage')
-      end
-
-      it 'removes the stale temp file before copying' do
-        move
-        expect(File.exist?(temp_path)).to be false
-      end
-
-      it 'writes the correct content to the destination' do
-        move
-        expect(File.read(content_path_for)).to eq(source_contents)
-      end
-    end
-
-    context 'when the copy fails mid-stream (simulating a cross-filesystem copy interrupted)' do
-      before do
-        allow(IO).to receive(:copy_stream).and_raise(Interrupt)
-      end
-
-      it 'propagates the error' do
-        expect { move }.to raise_error(Interrupt)
-      end
-
-      it 'does not create the destination' do
-        expect { move }.to raise_error(Interrupt)
-        expect(File.exist?(content_path_for)).to be false
-      end
-
-      it 'cleans up the partial temp file' do
-        expect { move }.to raise_error(Interrupt)
-        expect(File.exist?(temp_path)).to be false
+        allow(object_store).to receive(:write_content).and_raise(Interrupt)
       end
 
       it 'leaves the source in place for retry' do

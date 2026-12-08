@@ -14,7 +14,7 @@ set :deploy_to, "/opt/app/lyberadmin/purl-fetcher"
 set :linked_files, %w{config/secrets.yml config/database.yml config/honeybadger.yml config/newrelic.yml}
 
 # Default value for linked_dirs is []
-set :linked_dirs, %w{log run tmp/pids tmp/cache tmp/sockets vendor/bundle public/system storage}
+set :linked_dirs, %w{log run tmp/pids tmp/cache tmp/sockets tmp/locks vendor/bundle public/system storage}
 
 # Default value for keep_releases is 5
 set :keep_releases, 5

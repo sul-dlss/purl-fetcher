@@ -9,9 +9,6 @@ RSpec.describe VersionedFilesService::UpdateAction do
   let(:object) { VersionedFilesService::Object.new(druid) }
   let(:version_metadata) { VersionedFilesService::VersionsManifest::VersionMetadata.new(version: 1, state: 'available', date: DateTime.now) }
 
-  let(:stacks_pathname) { 'tmp/stacks' }
-  let(:versions_path) { "#{stacks_pathname}/bc/123/df/4567/bc123df4567/versions" }
-
   let(:cocina) do
     build(:dro_with_metadata, id: druid).new(
       description: { title: [{ value: "Main title" }], purl: 'https://purl.stanford.edu/bc123df4567' },
@@ -19,19 +16,15 @@ RSpec.describe VersionedFilesService::UpdateAction do
     )
   end
 
-  before do
-    allow(Settings.filesystems).to receive(:stacks_root).and_return(stacks_pathname)
-  end
-
   after do
-    FileUtils.rm_rf(stacks_pathname)
+    Aws::S3::Bucket.new(Settings.s3.bucket, client: S3ClientFactory.create_client).clear!
   end
 
   describe '#call' do
     it 'writes the label from the public cocina into cocina.json' do
       action.call
 
-      written = JSON.parse(File.read("#{versions_path}/cocina.1.json"))
+      written = JSON.parse(read_file('bc/123/df/4567/bc123df4567/versions/cocina.1.json'))
       expect(written['label']).to eq 'Main title'
     end
 
@@ -41,7 +34,7 @@ RSpec.describe VersionedFilesService::UpdateAction do
       it 'uses the title-derived label' do
         action.call
 
-        written = JSON.parse(File.read("#{versions_path}/cocina.1.json"))
+        written = JSON.parse(read_file('bc/123/df/4567/bc123df4567/versions/cocina.1.json'))
         expect(written['label']).to eq 'factory DRO title'
       end
     end

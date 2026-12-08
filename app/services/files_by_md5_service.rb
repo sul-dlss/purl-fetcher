@@ -8,6 +8,7 @@ class FilesByMd5Service
   # @param [Purl] purl
   def initialize(purl:)
     @purl = purl
+    @object_store = ObjectStore.new(druid:)
   end
 
   # @return [Array<Hash<String, String>>] array of hashes with md5 as key and filename as value for shelved files for all versions.
@@ -17,9 +18,7 @@ class FilesByMd5Service
   # ]
   def call
     correct_and_present_files = versioned_files_object.file_details_by_md5.select do |file_details|
-      md5_filename = versioned_files_object.content_path_for(md5: file_details.md5)
-      md5_filesize = file_details.filesize
-      check_exists_and_complete(md5_filename, md5_filesize)
+      check_exists_and_complete(md5: file_details.md5, expected_size: file_details.filesize)
     end
     filenames_by_md5(correct_and_present_files)
   end
@@ -40,15 +39,19 @@ class FilesByMd5Service
     end
   end
 
-  def check_exists_and_complete(path, expected_size)
-    context = { path: path.to_s, druid:, expected_size: }
+  def content_sizes
+    @content_sizes ||= @object_store.content_sizes
+  end
 
-    unless path.exist?
+  def check_exists_and_complete(md5:, expected_size:)
+    context = { file_md5: md5, druid:, expected_size: }
+    actual_size = content_sizes[md5]
+
+    if actual_size.nil?
       Honeybadger.notify("File missing from shelves", context:)
       return false
     end
 
-    actual_size = File.size(path)
     if actual_size != expected_size
       context[:actual_size] = actual_size
       Honeybadger.notify("File path present on shelves but file isn't the expected size. It's likely a bug shelved the wrong content.", context:)

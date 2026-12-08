@@ -1,32 +1,30 @@
 # frozen_string_literal: true
 
 # Service for darkening an object.
-# This service removes files from the stacks filesystem in order to make an objct dark.
+# This service removes the object's files from S3, and from the globus directory if it is a globus druid.
 class DarkenService
   def self.call(...)
     new(...).call
   end
 
   def initialize(druid)
-    @stacks_druid_path = DruidTools::PurlDruid.new(druid, Settings.filesystems.stacks_root).pathname
+    @druid_id = DruidTools::Druid.new(druid).id
+    @object_store = ObjectStore.new(druid:)
   end
 
-  # Remove the object from the stacks filesystem and clean up any empty directories in the druid tree.
   def call
-    FileUtils.rm_rf(stacks_druid_path)
-
-    clean_druid_tree(stacks_druid_path.parent)
+    @object_store.destroy
+    remove_globus_copy
   end
 
   private
 
-  attr_reader :stacks_druid_path
+  attr_reader :druid_id
 
-  # Clean up any empty directories in the druid tree.
-  def clean_druid_tree(path)
-    return unless path.exist? && path.empty?
+  def remove_globus_copy
+    globus_service = VersionedFilesService::Globus.new
+    return unless globus_service.globus_druid?(druid_id)
 
-    FileUtils.rm_rf(path)
-    clean_druid_tree(path.parent)
+    globus_service.remove_druid(druid_id)
   end
 end

@@ -81,3 +81,5 @@ gem "httpx", "~> 1.4"
 gem 'json', '~> 2.0' # Pinned until Rails 8.1.4 is released https://github.com/rails/rails/issues/58685
 
 gem "aws-sdk-s3", "~> 1.203"
+
+gem "sidekiq", "~> 8.0" # background jobs, e.g. syncing the Globus copy

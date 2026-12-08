@@ -27,4 +27,7 @@ set :whenever_roles, [:cron]
 # See https://github.com/capistrano/bundler/pull/137
 set :bundle_version, 4
 
+set :sidekiq_systemd_role, :worker
+set :sidekiq_systemd_use_hooks, true
+
 after 'deploy:published', 'deploy:restart'

@@ -66,7 +66,7 @@ group :development, :test do
 end
 
 gem 'cocina-models', '~> 0.99'
-gem "cocina_display", "~> 2.8"
+gem "cocina_display", "~> 3.0"
 
 gem "racecar"
 

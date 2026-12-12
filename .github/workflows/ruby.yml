@@ -20,5 +20,13 @@ jobs:
           bundler-cache: true
       - name: Audit dependencies
         run: bin/bundler-audit
+      - name: Start RustFS
+        run: docker compose up -d rustfs
+      - name: Wait for RustFS to be ready
+        run: |
+          timeout 60 bash -c 'until curl -f http://localhost:9000/health; do sleep 2; done'
       - name: Run tests
         run: bundle exec rake
+      - name: Stop RustFS
+        if: always()
+        run: docker compose down

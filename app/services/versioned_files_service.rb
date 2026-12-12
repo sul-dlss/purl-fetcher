@@ -10,7 +10,7 @@ class VersionedFilesService
     @object = VersionedFilesService::Object.new(druid)
   end
 
-  delegate :head_version, :object_path, to: :@object
+  delegate :head_version, to: :@object
 
   # Creates or updates a version.
   # @param version [String] the version number

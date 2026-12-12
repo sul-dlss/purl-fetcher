@@ -22,8 +22,10 @@ class VersionedFilesService
       check_file_transfers!
       # For each shelved file in the cocina object, if there is not a provided content file and a content file does not exist for the file’s md5, raise an error.
       check_content_files!
+
       # For each provided content file, get the md5 from the cocina object. If the content file does not already exist for that md5, then write a new content file named by the md5.
       move_content_files
+
       # Write the cocina to cocina path for the version (overwriting if already exists).
       write_cocina(version:, cocina: public_cocina, label:)
       # Write the public xml to public xml path for the version (overwriting if already exists).
@@ -35,7 +37,8 @@ class VersionedFilesService
 
       ClearImageserverCache.call(druid: cocina.externalIdentifier, cocina_type: cocina.type, file_names: file_transfers.keys)
 
-      update_globus_links
+      # Sync the updated structure into the globus directory in the background.
+      update_globus
     end
 
     private
@@ -47,20 +50,11 @@ class VersionedFilesService
              :head_version,
              to: :@object
 
-    def update_globus_links
-      return unless Settings.filesystems.globus_root
-
+    def update_globus
       druid_id = DruidTools::Druid.new(@object.druid).id
-      globus_service = VersionedFilesService::Globus.new
+      return unless VersionedFilesService::Globus.new.globus_druid?(druid_id)
 
-      return unless globus_service.globus_druid?(druid_id)
-
-      # Remove existing Globus hardlinks or files for the druid
-      # E.g. delete /stacks/globus/bf/070/wx/6289/
-      FileUtils.rm_rf(globus_service.globus_path_for(druid_id))
-
-      # Create new Globus links for the druid
-      globus_service.link_druid(druid_id)
+      GlobusSyncJob.perform_later(druid_id)
     end
 
     def check_content_files!

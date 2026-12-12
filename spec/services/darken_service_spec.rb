@@ -3,39 +3,42 @@
 require 'rails_helper'
 
 RSpec.describe DarkenService do
-  let(:service) { described_class.new(druid) }
-  let(:druid) { 'druid:bc234fg4567' }
-  let(:stacks_druid_path) { DruidTools::PurlDruid.new(druid, Settings.filesystems.stacks_root).pathname }
+  subject(:darken) { described_class.call("druid:#{druid}") }
+
+  let(:object_store) { ObjectStore.new(druid:) }
+  let(:globus_pathname) { 'tmp/stacks/globus' }
+  let(:globus_object_path) { VersionedFilesService::Globus.new.globus_path_for(druid) }
 
   before do
-    FileUtils.mkdir_p(stacks_druid_path)
+    allow(Settings.filesystems).to receive_messages(globus_root: globus_pathname)
+    object_store.write_versions(json: { versions: { '1': { date: '2024' } }, head: "1" }.to_json)
+    FileUtils.mkdir_p(globus_object_path)
+    File.write(globus_object_path / 'file2.txt', 'file2.txt')
   end
 
-  it 'removes the object from the stacks filesystem' do
-    expect(File.exist?(stacks_druid_path)).to be true
-    expect(File.exist?(stacks_druid_path.parent)).to be true
-    service.call
-    expect(File.exist?(stacks_druid_path.parent)).to be false
+  after do
+    FileUtils.rm_rf(globus_pathname)
   end
 
-  context 'when there are other object in the druid tree' do
-    let(:second_druid) { 'druid:bc234fg1234' }
-    let(:second_path) { DruidTools::PurlDruid.new(second_druid, Settings.filesystems.stacks_root).pathname }
+  context 'with a globus druid' do
+    let(:druid) { 'bf070wx6289' }
 
-    before do
-      FileUtils.mkdir_p(second_path)
+    it 'removes the object from S3 and the globus directory' do
+      darken
+
+      expect { object_store.read_versions }.to raise_error(ObjectStore::NotFoundError)
+      expect(globus_object_path).not_to exist
     end
+  end
 
-    after do
-      FileUtils.rm_rf(second_path)
-    end
+  context 'with a druid that is not a globus druid' do
+    let(:druid) { 'bc123df4567' }
 
-    it 'removes only the expected object from the stacks filesystem' do
-      expect(File.exist?(stacks_druid_path)).to be true
-      expect(File.exist?(second_path)).to be true
-      service.call
-      expect(File.exist?(stacks_druid_path)).to be false
-      expect(File.exist?(second_path)).to be true
+    it 'removes the object from S3 and leaves the globus directory alone' do
+      darken
+
+      expect { object_store.read_versions }.to raise_error(ObjectStore::NotFoundError)
+      expect(globus_object_path).to exist
     end
   end
 end

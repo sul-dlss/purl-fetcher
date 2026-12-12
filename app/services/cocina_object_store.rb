@@ -1,9 +1,7 @@
 class CocinaObjectStore
   def self.find(druid)
-    stacks_path = VersionedFilesService::Paths.new(druid:).head_cocina_path
-
-    raise "No cocina.json found for #{druid} in stacks or purl paths" unless stacks_path.exist?
-
-    JSON.parse(File.read(stacks_path))
+    object_store = ObjectStore.new(druid:)
+    version = VersionedFilesService::VersionsManifest.new(object_store:).head_version
+    object_store.read_cocina(version:)
   end
 end

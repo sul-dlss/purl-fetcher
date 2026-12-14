@@ -4,7 +4,7 @@ module ToMods
   # Maps the Access subschema from cocina to MODS XML
   class Access
     # @params [Nokogiri::XML::Builder] xml
-    # @params [Cocina::Models::Access] access
+    # @params [Hash] access a cocina DescriptiveAccessMetadata
     # @params [string] purl
     def self.write(xml:, access:, purl:)
       new(xml: xml, access: access, purl: purl).write
@@ -20,9 +20,9 @@ module ToMods
       write_purl unless purl.nil?
       return if access.nil?
 
-      write_access_conditions if access
+      write_access_conditions
 
-      Array(access.url).each do |url|
+      urls.each do |url|
         xml.location do
           write_url(url)
         end
@@ -38,69 +38,81 @@ module ToMods
 
     attr_reader :xml, :access, :purl
 
+    def urls
+      @urls ||= Array(access&.dig('url')).map { |url| CocinaDisplay::Description::Url.new(url) }
+    end
+
+    def physical_locations
+      Array(access['physicalLocation']).map { |location| CocinaDisplay::Description::Access.new(location) }
+    end
+
+    def digital_locations
+      Array(access['digitalLocation']).map { |location| CocinaDisplay::Description::Access.new(location) }
+    end
+
+    def access_contacts
+      Array(access['accessContact']).map { |contact| CocinaDisplay::Description::AccessContact.new(contact) }
+    end
+
+    def access_notes
+      Array(access&.dig('note')).map { |note| CocinaDisplay::DescriptiveValue.new(note) }
+    end
+
     def write_physical_locations
-      Array(access.physicalLocation).reject do |physical_location|
-        shelf_locator?(physical_location)
-      end.each do |physical_location|
+      physical_locations.reject { |physical_location| shelf_locator?(physical_location) }.each do |physical_location|
         xml.location do
-          xml.physicalLocation physical_location.value || physical_location.code,
-                               descriptive_attrs(physical_location)
+          xml.physicalLocation value_or_code(physical_location), descriptive_attrs(physical_location)
         end
       end
     end
 
     def write_digital_locations
-      Array(access.digitalLocation).select do |digital_location|
-        digital_location.type == 'discovery'
-      end.each do |digital_location|
+      digital_locations.select { |digital_location| digital_location.type == 'discovery' }.each do |digital_location|
         xml.location do
-          xml.physicalLocation digital_location.value || digital_location.code,
-                               descriptive_attrs(digital_location)
+          xml.physicalLocation value_or_code(digital_location), descriptive_attrs(digital_location)
         end
       end
     end
 
     def write_access_contact_locations
-      Array(access.accessContact).each do |access_contact|
-        if access_contact.type == 'email'
+      access_contacts.each do |access_contact|
+        if access_contact.contact_email?
           xml.note access_contact.value, descriptive_attrs(access_contact).merge({ type: 'contact' })
         else
           xml.location do
-            xml.physicalLocation access_contact.value || access_contact.code,
-                                 { type: 'repository' }.merge(descriptive_attrs(access_contact))
+            xml.physicalLocation value_or_code(access_contact), { type: 'repository' }.merge(descriptive_attrs(access_contact))
           end
         end
       end
     end
 
     def write_shelf_locators
-      Array(access.physicalLocation).select do |physical_location|
-        shelf_locator?(physical_location)
-      end.each do |physical_location|
+      physical_locations.select { |physical_location| shelf_locator?(physical_location) }.each do |physical_location|
         xml.location do
           xml.shelfLocator physical_location.value
         end
       end
     end
 
+    # @param [CocinaDisplay::Description::Url] url
     def write_url(url)
-      url_attrs = {}.tap do |attrs|
-        attrs[:usage] = 'primary display' if url.status == 'primary'
-        attrs[:displayLabel] = url.displayLabel
-        attrs[:note] = url.note.first.value if url.note.present?
-      end.compact
+      url_attrs = {
+        usage: ('primary display' if url.primary?),
+        displayLabel: url.link_text,
+        note: url.notes.first&.value
+      }.compact
       xml.url url.value, url_attrs
     end
 
     def primary_url_is_not_purl?
-      Array(access&.url).any? { |url| url.status == 'primary' }
+      urls.any?(&:primary?)
     end
 
     def write_purl
       purl_attrs = {}.tap do |attrs|
-        attrs[:note] = find_note_value(nil)
+        attrs[:note] = purl_note_value(nil)
         attrs[:usage] = 'primary display' unless primary_url_is_not_purl?
-        attrs[:displayLabel] = find_note_value('display label')
+        attrs[:displayLabel] = purl_note_value('display label')
       end.compact
 
       xml.location do
@@ -108,42 +120,47 @@ module ToMods
       end
     end
 
-    def find_note_value(note_type)
-      Array(access&.note).find do |note|
-        note.type == note_type && purl_note?(note)
-      end&.value
+    def purl_note_value(note_type)
+      access_notes.find { |note| note.type == note_type && purl_note?(note) }&.value
     end
 
-    def descriptive_attrs(cocina)
+    # @param [CocinaDisplay::DescriptiveValue] node
+    def value_or_code(node)
+      node.value || node.code
+    end
+
+    # @param [CocinaDisplay::DescriptiveValue] node
+    def descriptive_attrs(node)
       {
-        valueURI: cocina.uri,
-        authorityURI: cocina.source&.uri,
-        authority: cocina.source&.code,
-        script: cocina.valueLanguage&.valueScript&.code,
-        lang: cocina.valueLanguage&.code,
-        type: cocina.type,
-        displayLabel: cocina.displayLabel,
-        'xlink:href' => cocina.valueAt
+        valueURI: node.uri,
+        authorityURI: node.source&.uri,
+        authority: node.source&.code,
+        script: node.language&.script&.code,
+        lang: node.language&.code,
+        type: node.type,
+        displayLabel: node.display_label,
+        'xlink:href' => node.value_at
       }.compact
     end
 
+    # @param [CocinaDisplay::Description::Access] physical_location
     def shelf_locator?(physical_location)
       physical_location.type == 'shelf locator'
     end
 
     def write_access_conditions
-      Array(access.note).reject { |note| purl_note?(note) }.each do |note|
+      access_notes.reject { |note| purl_note?(note) }.each do |note|
         attributes = {
           type: note.type == 'access restriction' ? 'restriction on access' : note.type,
-          displayLabel: note.displayLabel,
-          'xlink:href' => note.valueAt
+          displayLabel: note.display_label,
+          'xlink:href' => note.value_at
         }.compact
         xml.accessCondition note.value, attributes
       end
     end
 
     def purl_note?(note)
-      Array(note.appliesTo).any? { |applies_to| applies_to.value == 'purl' }
+      note.applies_to.map(&:value).include?('purl')
     end
   end
 end

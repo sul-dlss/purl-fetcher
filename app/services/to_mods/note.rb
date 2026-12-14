@@ -2,38 +2,37 @@
 
 module ToMods
   # Maps notes from cocina to MODS XML
+  #
+  # NOTE: CocinaDisplay::Notes::Note is not used. NoteValue#abstract? matches a different set of
+  # display labels (e.g. it doesn't treat "Content advice", "Subject" or "Review" as abstracts), and
+  # Note#type and NoteValue#type inherit the type of the main parallel value, whereas MODS needs the
+  # type of each note as recorded.
   class Note
+    # notes with a displayLabel set to any of these values will produce an `abstract` XML node
+    DISPLAY_LABEL_TO_ABSTRACT_TYPE = ['Content advice', 'Subject', 'Abstract', 'Review', 'Summary', 'Scope and content',
+                                      'Scope and Content', 'Content Advice'].freeze
+
+    # notes with these types will produce an `abstract` XML node
+    NOTE_TYPE_TO_ABSTRACT_TYPE = ['summary', 'abstract', 'scope and content'].freeze
+
     # @params [Nokogiri::XML::Builder] xml
-    # @params [Array<Cocina::Models::DescriptiveValue>] notes
+    # @params [Array<Hash>] notes
     # @params [IdGenerator] id_generator
     def self.write(xml:, notes:, id_generator:)
       new(xml: xml, notes: notes, id_generator: id_generator).write
     end
 
-    # notes with a displayLabel set to any of these values will produce an `abstract` XML node
-    # TODO: Replace with FromMods::Note::DISPLAY_LABEL_TO_ABSTRACT_TYPE
-    def self.display_label_to_abstract_type
-      ['Content advice', 'Subject', 'Abstract', 'Review', 'Summary', 'Scope and content',
-       'Scope and Content', 'Content Advice']
-    end
-
-    # notes with these types will produce an `abstract` XML node
-    # TODO: Replace with FromMods::Note::NOTE_TYPE_TO_ABSTRACT_TYPE
-    def self.note_type_to_abstract_type
-      ['summary', 'abstract', 'scope and content']
-    end
-
     def initialize(xml:, notes:, id_generator:)
       @xml = xml
-      @notes = notes
+      @notes = Array(notes).map { |note| CocinaDisplay::DescriptiveValue.new(note) }
       @id_generator = id_generator
     end
 
     def write
-      Array(notes).each do |note|
+      notes.each do |note|
         if note.type == 'part'
-          PartWriter.write(xml: xml, part_note: note)
-        elsif note.parallelValue.present?
+          PartWriter.write(xml: xml, part_note: note.cocina)
+        elsif note.parallel?
           write_parallel(note)
         else
           write_basic(note)
@@ -59,10 +58,11 @@ module ToMods
     attr_reader :xml, :notes, :id_generator
 
     def tag_name(note)
-      return :abstract if self.class.display_label_to_abstract_type.include? note.displayLabel
-      return :abstract if self.class.note_type_to_abstract_type.include? note.type&.downcase
+      type = note.type&.downcase
+      return :abstract if DISPLAY_LABEL_TO_ABSTRACT_TYPE.include? note.display_label
+      return :abstract if NOTE_TYPE_TO_ABSTRACT_TYPE.include? type
 
-      case note.type&.downcase
+      case type
       when 'table of contents'
         :tableOfContents
       when 'target audience'
@@ -73,10 +73,10 @@ module ToMods
     end
 
     def tag(note, tag_name, attributes)
-      attributes[:type] = note.type if note.type && note.type != 'abstract' && %i[tableOfContents
-                                                                                  targetAudience].exclude?(tag_name)
-      value = if note.structuredValue.present?
-                note.structuredValue.map(&:value).join(' -- ')
+      type = note.type
+      attributes[:type] = type if type && type != 'abstract' && %i[tableOfContents targetAudience].exclude?(tag_name)
+      value = if note.structured?
+                note.structured_values.map(&:value).join(' -- ')
               else
                 note.value
               end
@@ -89,9 +89,10 @@ module ToMods
       tag(note, tag_name(note), note_attributes(note))
     end
 
+    # @param [CocinaDisplay::DescriptiveValue] note
     def write_parallel(note)
       alt_rep_group = id_generator.next_altrepgroup
-      note.parallelValue.each do |parallel_note|
+      note.parallel_values.each do |parallel_note|
         attributes = { altRepGroup: alt_rep_group }.merge(note_attributes(parallel_note))
 
         tag(parallel_note, tag_name(note), attributes)
@@ -100,17 +101,13 @@ module ToMods
 
     def note_attributes(note)
       {
-        lang: note.valueLanguage&.code,
-        script: note.valueLanguage&.valueScript&.code,
-        displayLabel: note.displayLabel,
+        lang: note.language&.code,
+        script: note.language&.script&.code,
+        displayLabel: note.display_label,
         authority: note.source&.code,
-        'xlink:href' => note.valueAt,
-        ID: id_for(note)
+        'xlink:href' => note.value_at,
+        ID: note.identifiers.find { |identifier| identifier.type == 'anchor' }&.value
       }.compact
-    end
-
-    def id_for(note)
-      Array(note.identifier).find { |identifier| identifier.type == 'anchor' }&.value
     end
   end
 end

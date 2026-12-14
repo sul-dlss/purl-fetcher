@@ -4,18 +4,18 @@ module ToMods
   # Maps languages from cocina to MODS XML
   class Language
     # @params [Nokogiri::XML::Builder] xml
-    # @params [Array<Cocina::Models::Language>] languages
+    # @params [Array<Hash>] languages
     def self.write(xml:, languages:)
       new(xml: xml, languages: languages).write
     end
 
     def initialize(xml:, languages:)
       @xml = xml
-      @languages = languages
+      @languages = Array(languages).map { |language| CocinaDisplay::Languages::Language.new(language) }
     end
 
     def write
-      Array(languages).each do |language|
+      languages.each do |language|
         write_basic(language)
       end
     end
@@ -24,19 +24,18 @@ module ToMods
 
     attr_reader :xml, :languages
 
-    # rubocop:disable Metrics/AbcSize
+    # @param [CocinaDisplay::Languages::Language] language
     def write_basic(language)
-      top_attributes = {}
-      top_attributes[:displayLabel] = language.displayLabel if language.displayLabel
-      applies_to = applies_to_first_value(language.appliesTo)
-      top_attributes[:objectPart] = applies_to if applies_to
-      top_attributes[:usage] = language.status if language.status
+      top_attributes = {
+        displayLabel: language.display_label,
+        # NOTE: appliesTo is an array in cocina, but it is an xml attribute (thus single value) in MODS
+        objectPart: language.applies_to.first&.value,
+        usage: language.status
+      }.compact
       xml.language top_attributes do
-        attributes = {}
-        attributes[:valueURI] = language.uri if language.uri
-        attributes[:authorityURI] = language.source.uri if language.source&.uri
-        attributes[:authority] = language.source.code if language.source&.code
+        attributes = term_attributes(language)
 
+        # Language#to_s would decode a missing value from the code, but MODS only records the cocina value.
         if language.value
           attributes[:type] = 'text'
           xml.languageTerm language.value, attributes
@@ -50,11 +49,21 @@ module ToMods
         write_script(language.script) if language.script
       end
     end
-    # rubocop:enable Metrics/AbcSize
 
-    def write_script(script)
-      attributes = {}
-      attributes[:authority] = script.source.code if script.source&.code
+    # @param [CocinaDisplay::DescriptiveValue] node
+    def term_attributes(node)
+      {
+        valueURI: node.uri,
+        authorityURI: node.source&.uri,
+        authority: node.source&.code
+      }.compact
+    end
+
+    # @param [CocinaDisplay::Languages::Script] language_script
+    def write_script(language_script)
+      # Script is a plain Node in CocinaDisplay, so it is read as a DescriptiveValue to get its source.
+      script = CocinaDisplay::DescriptiveValue.new(language_script.cocina)
+      attributes = { authority: script.source&.code }.compact
 
       if script.value
         attributes[:type] = 'text'
@@ -65,12 +74,6 @@ module ToMods
 
       attributes[:type] = 'code'
       xml.scriptTerm script.code, attributes
-    end
-
-    # NOTE: appliesTo is an array in cocina model, but it is an xml attribute (thus single value) in MODS ...
-    # get value from DescriptiveBasicValue
-    def applies_to_first_value(applies_to)
-      applies_to&.first&.value
     end
   end
 end

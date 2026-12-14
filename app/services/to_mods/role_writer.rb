@@ -3,15 +3,17 @@
 module ToMods
   # Maps roles from cocina to MODS XML
   class RoleWriter
+    SELF_DEPOSIT_CONTRIBUTOR_TYPES = 'Stanford self-deposit contributor types'
+
     # @params [Nokogiri::XML::Builder] xml
-    # @params [Cocina::Models::DescriptiveValue] role
+    # @params [Hash] role a cocina DescriptiveValue
     def self.write(xml:, role:)
       new(xml: xml, role: role).write
     end
 
     def initialize(xml:, role:)
       @xml = xml
-      @role = role
+      @role = CocinaDisplay::Contributors::Role.new(role)
     end
 
     def write
@@ -21,16 +23,13 @@ module ToMods
           authority: role.source&.code,
           authorityURI: role.source&.uri
         }.compact
-        if role.value.present?
+        # Role#value is the text as recorded; Role#to_s would fall back to a label decoded from the MARC relator code.
+        if role.value
           attributes[:type] = 'text'
-          value = if role.source&.value == 'Stanford self-deposit contributor types'
-                    role.value.downcase
-                  else
-                    role.value
-                  end
+          value = role.source&.value == SELF_DEPOSIT_CONTRIBUTOR_TYPES ? role.value.downcase : role.value
           xml.roleTerm value, attributes
         end
-        if role.code.present?
+        if role.code
           attributes[:type] = 'code'
           xml.roleTerm role.code, attributes
         end

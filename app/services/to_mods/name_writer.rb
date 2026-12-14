@@ -3,21 +3,32 @@
 module ToMods
   # Writes MODS XML name elements from cocina contributor
   class NameWriter # rubocop:disable Metrics/ClassLength
+    # cocina contributor type => MODS name type
     # one way mapping:  MODS 'corporate' already maps to Cocina 'organization'
-    NAME_TYPE = Cocina::Models::Mapping::FromMods::Contributor::ROLES.invert.freeze
-    NAME_PART = Cocina::Models::Mapping::FromMods::Contributor::NAME_PART.invert.merge('activity dates' => 'date').freeze
-    # TODO: Replace with FromMods::NameBuilder::UNCITED_DESCRIPTION
-    UNCITED_DESCRIPTION = 'not included in citation'
+    NAME_TYPE = {
+      'person' => 'personal',
+      'organization' => 'corporate',
+      'family' => 'family',
+      'conference' => 'conference'
+    }.freeze
+    # cocina name part type => MODS namePart type
+    NAME_PART = {
+      'surname' => 'family',
+      'forename' => 'given',
+      'term of address' => 'termsOfAddress',
+      'life dates' => 'date',
+      'activity dates' => 'date'
+    }.freeze
 
     # @params [Nokogiri::XML::Builder] xml
-    # @params [Cocina::Models::Contributor] contributor
+    # @params [Hash] contributor a cocina contributor
     # @params [IdGenerator] id_generator
     # @params [Hash<Hash, Hash<Hash, Integer>>] name_title_vals_index is a Hash
-    #   the key is a hash representing a single contributor name, with a key of :value or :structuredValue
+    #   the key is a hash representing a single contributor name, with a key of 'value' or 'structuredValue'
     #   the value is a hash, where
-    #      the key is a hash representing a single title value, with a key of :value or :structuredValue
+    #      the key is a hash representing a single title value, with a key of 'value' or 'structuredValue'
     #      the value is the nameTitleGroup number as an Integer
-    #   e.g. {{:value=>"James Joyce"}=>{:value=>"Portrait of the artist as a young man"}=>1}
+    #   e.g. {{"value"=>"James Joyce"}=>{"value"=>"Portrait of the artist as a young man"}=>1}
     def self.write(xml:, contributor:, id_generator:, name_title_vals_index: {})
       new(xml: xml, contributor: contributor, id_generator: id_generator,
           name_title_vals_index: name_title_vals_index).write
@@ -25,18 +36,18 @@ module ToMods
 
     def initialize(xml:, contributor:, id_generator:, name_title_vals_index: {})
       @xml = xml
-      @contributor = contributor
+      @contributor = CocinaDisplay::Contributors::Contributor.new(contributor)
       @id_generator = id_generator
       @name_title_vals_index = name_title_vals_index
     end
 
     def write
-      if contributor.type == 'unspecified others'
+      if unspecified_others?
         write_etal
-      elsif contributor.name.present?
+      elsif names.present?
         # Expect contributor to have a single value for name property
-        contrib_name = contributor.name.first
-        parallel_name_values = contrib_name.parallelValue
+        contrib_name = first_name
+        parallel_name_values = contrib_name.parallel_values
         if parallel_name_values.present?
           write_contributor_with_parallel_names(parallel_name_values, contrib_name)
         else
@@ -47,7 +58,28 @@ module ToMods
 
     private
 
-    attr_reader :xml, :contributor, :name_title_vals_index, :id_generator
+    # @return [CocinaDisplay::Contributors::Contributor]
+    attr_reader :contributor
+    attr_reader :xml, :name_title_vals_index, :id_generator
+
+    # Names are read as plain DescriptiveValues: CocinaDisplay::Contributors::Name#type and
+    # #parallel_values inherit from the main value, but MODS needs each node as recorded.
+    # @return [Array<CocinaDisplay::DescriptiveValue>]
+    def names
+      @names ||= contributor.names.map { |name| CocinaDisplay::DescriptiveValue.new(name.cocina) }
+    end
+
+    def first_name
+      names.first
+    end
+
+    def unspecified_others?
+      contributor_type == 'unspecified others'
+    end
+
+    def contributor_type
+      contributor.type
+    end
 
     def write_etal
       xml.name do
@@ -58,32 +90,32 @@ module ToMods
     def write_contributor(contributor)
       name_title_group = nil
 
-      contrib_name_value_slices = Cocina::Models::Builders::NameTitleGroupBuilder.contributor_name_value_slices(contributor)
+      contrib_name_value_slices = NameTitleGroup.contributor_name_value_slices(contributor.cocina)
       contrib_name_value_slices.each do |contrib_name_value_slice|
         next if name_title_vals_index.blank?
 
         name_title_group = name_title_vals_index[contrib_name_value_slice]&.values&.first
       end
 
-      attributes = name_attributes(contributor, contributor.name.first, name_title_group)
+      attributes = name_attributes(contributor, first_name, name_title_group)
       type_attr = NAME_TYPE.fetch(contributor.type, name_title_group ? 'personal' : nil)
       attributes[:type] = type_attr if type_attr
       xml.name attributes do
-        contributor.name.each do |name|
+        names.each do |name|
           write_name(name)
         end
-        write_identifier(contributor) if contributor.identifier.present?
+        write_identifier(contributor) if contributor.identifiers.present?
         write_affiliation(contributor)
         write_note(contributor)
         write_roles(contributor)
-        xml.etal if contributor.type == 'unspecified others'
+        xml.etal if unspecified_others?
       end
     end
 
     def write_name(name)
-      if name.structuredValue.present?
+      if name.structured?
         write_structured(name)
-      elsif name.groupedValue.present?
+      elsif name.grouped?
         write_grouped(name)
       elsif name.value
         name.type == 'display' ? write_display_form(name) : write_basic(name)
@@ -93,13 +125,13 @@ module ToMods
     def write_contributor_with_parallel_names(parallel_name_values, contrib_name)
       display_type_parallel_name = display_type_parallel_name(parallel_name_values)
       if parallel_name_values.size == 1
-        contrib_name_value_slice = Cocina::Models::Builders::NameTitleGroupBuilder.value_slices(parallel_name_values.first)
+        contrib_name_value_slice = NameTitleGroup.value_slices(parallel_name_values.first.cocina)
         name_title_group = name_title_vals_index[contrib_name_value_slice]&.values&.first
-        write_name_from_parallel(contributor, contributor.name.first, parallel_name_values.first, name_title_group, nil)
+        write_name_from_parallel(contributor, first_name, parallel_name_values.first, name_title_group, nil)
       elsif parallel_name_values.size == 2 && display_type_parallel_name
-        contrib_name_value_slice = Cocina::Models::Builders::NameTitleGroupBuilder.value_slices(parallel_name_values.first)
+        contrib_name_value_slice = NameTitleGroup.value_slices(parallel_name_values.first.cocina)
         name_title_group = name_title_vals_index[contrib_name_value_slice]&.values&.first
-        write_name_with_display_form(contributor, contributor.name.first, parallel_name_values, 0, name_title_group, nil)
+        write_name_with_display_form(contributor, first_name, parallel_name_values, 0, name_title_group, nil)
       else
         write_multiple_parallel_contributors(parallel_name_values, contrib_name)
       end
@@ -109,7 +141,7 @@ module ToMods
       altrepgroup_id = id_generator.next_altrepgroup
       parallel_name_values.each_with_index do |parallel_contrib_name, index|
         display_name_present = parallel_name_values[index + 1].present? && parallel_name_values[index + 1].type == 'display'
-        Cocina::Models::Builders::NameTitleGroupBuilder.value_slices(parallel_contrib_name)&.each do |parallel_contrib_name_slice|
+        NameTitleGroup.value_slices(parallel_contrib_name.cocina).each do |parallel_contrib_name_slice|
           if name_title_vals_index[parallel_contrib_name_slice]
             name_title_group = name_title_vals_index[parallel_contrib_name_slice]&.values&.first
             if display_name_present
@@ -138,12 +170,12 @@ module ToMods
       type_attr = NAME_TYPE.fetch(contributor.type, name_title_group ? 'personal' : nil)
       attributes[:type] = type_attr if type_attr
       xml.name attributes do
-        if parallel_name.structuredValue.present?
+        if parallel_name.structured?
           write_structured(parallel_name)
         else
           write_basic(parallel_name)
         end
-        write_identifier(contributor) if contributor.identifier.present?
+        write_identifier(contributor) if contributor.identifiers.present?
         write_affiliation(contributor)
         write_note(contributor)
         write_roles(contributor)
@@ -164,13 +196,13 @@ module ToMods
       type_attr = NAME_TYPE.fetch(contributor.type, name_title_group ? 'personal' : nil)
       attributes[:type] = type_attr if type_attr
       xml.name attributes do
-        if parallel_name.structuredValue.present?
+        if parallel_name.structured?
           write_structured(parallel_name)
         else
           write_basic(parallel_name)
         end
         write_display_form(display_type_parallel_name) if display_type_parallel_name.present?
-        write_identifier(contributor) if contributor.identifier.present?
+        write_identifier(contributor) if contributor.identifiers.present?
         write_affiliation(contributor)
         write_note(contributor)
         write_roles(contributor)
@@ -186,39 +218,36 @@ module ToMods
       {
         nameTitleGroup: name_title_group,
         altRepGroup: altrepgroup_id,
-        lang: parallel_name.valueLanguage&.code,
-        script: parallel_name.valueLanguage&.valueScript&.code,
+        lang: parallel_name.language&.code,
+        script: parallel_name.language&.script&.code,
         authority: parallel_name.source&.code,
         valueURI: parallel_name.uri,
         authorityURI: parallel_name.source&.uri
       }.tap do |attributes|
         attributes[:usage] = 'primary' if parallel_name.status == 'primary'
-        if parallel_name.type == 'transliteration'
-          attributes[:transliteration] =
-            parallel_name.standard&.value
-        end
-        attributes['xlink:href'] = name.valueAt
+        attributes[:transliteration] = parallel_name.standard&.value if parallel_name.type == 'transliteration'
+        attributes['xlink:href'] = name.value_at
       end.compact
     end
 
     def name_attributes(contributor, name, name_title_group)
       {
         nameTitleGroup: name_title_group,
-        lang: name.valueLanguage&.code,
-        script: name.valueLanguage&.valueScript&.code,
+        lang: name.language&.code,
+        script: name.language&.script&.code,
         valueURI: name.uri,
         authority: name.source&.code,
         authorityURI: name.source&.uri,
-        displayLabel: name.displayLabel
+        displayLabel: name.display_label
       }.tap do |attributes|
-        attributes[:usage] = 'primary' if contributor.status == 'primary'
-        attributes['xlink:href'] = name.valueAt
+        attributes[:usage] = 'primary' if contributor.primary?
+        attributes['xlink:href'] = name.value_at
       end.compact
     end
 
     def write_roles(contributor)
-      Array(contributor.role).each do |role|
-        RoleWriter.write(xml: xml, role: role)
+      contributor.roles.each do |role|
+        RoleWriter.write(xml: xml, role: role.cocina)
       end
     end
 
@@ -230,18 +259,18 @@ module ToMods
       {
         type: NAME_PART[part.type]
       }.tap do |attributes|
-        attributes['xlink:href'] = part.valueAt
+        attributes['xlink:href'] = part.value_at
       end.compact
     end
 
     def write_structured(name)
-      Array(name.structuredValue).each do |part|
+      name.structured_values.each do |part|
         xml.namePart part.value, name_part_attributes(part)
       end
     end
 
     def write_grouped(name)
-      Array(name.groupedValue).each do |part|
+      name.grouped_values.each do |part|
         case part.type
         when 'pseudonym'
           xml.alternativeName part.value, name_part_attributes(part).merge({ altType: 'pseudonym' })
@@ -254,17 +283,13 @@ module ToMods
     end
 
     def write_affiliation(contributor)
-      Array(contributor.affiliation).each do |affiliation|
-        if affiliation.structuredValue.present?
-          xml.affiliation affiliation.structuredValue.map(&:value).join(', ')
-        else
-          xml.affiliation affiliation.value
-        end
+      contributor.affiliations.each do |affiliation|
+        xml.affiliation affiliation.display_name
       end
     end
 
     def write_note(contributor)
-      Array(contributor.note).each do |note|
+      contributor.notes.each do |note|
         case note.type
         when 'affiliation'
           xml.affiliation note.value
@@ -275,11 +300,11 @@ module ToMods
     end
 
     def write_identifier(contributor)
-      contributor.identifier.each do |identifier|
+      contributor.identifiers.each do |identifier|
         id_attributes = {
-          displayLabel: identifier.displayLabel,
+          displayLabel: identifier.display_label,
           typeURI: identifier.source&.uri,
-          type: Cocina::Models::Mapping::FromMods::IdentifierType.mods_type_for_cocina_type(identifier.type)
+          type: IdentifierType.mods_type_for_cocina_type(identifier.type)
         }.tap do |attrs|
           attrs[:invalid] = 'yes' if identifier.status == 'invalid'
         end.compact

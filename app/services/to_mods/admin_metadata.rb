@@ -2,9 +2,12 @@
 
 module ToMods
   # Maps adminMetadata from cocina to MODS XML recordInfo
+  #
+  # NOTE: CocinaRecord#admin_creation_event is not used: its dates are filtered to those
+  # CocinaDisplay can parse, but MODS records every creation and modification date.
   class AdminMetadata
     # @params [Nokogiri::XML::Builder] xml
-    # @params [Cocina::Models::DescriptiveAdminMetadata] admin_metadata
+    # @params [Hash] admin_metadata
     def self.write(xml:, admin_metadata:)
       new(xml: xml, admin_metadata: admin_metadata).write
     end
@@ -32,20 +35,20 @@ module ToMods
 
     attr_reader :xml, :admin_metadata
 
+    def notes
+      Array(admin_metadata['note']).map { |note| CocinaDisplay::DescriptiveValue.new(note) }
+    end
+
     def build_record_origin
-      Array(admin_metadata.note).select { |note| note.type == 'record origin' }.each do |note|
+      notes.select { |note| note.type == 'record origin' }.each do |note|
         xml.recordOrigin note.value
       end
     end
 
     def build_record_info_notes
-      record_info_notes = Array(admin_metadata.note)
-      # return unless record_info_notes
-      return if record_info_notes.empty?
-
-      record_info_notes.each do |info_note|
-        if info_note.valueAt.present?
-          xml.recordInfoNote nil, { 'xlink:href' => info_note.valueAt }
+      notes.each do |info_note|
+        if info_note.value_at
+          xml.recordInfoNote nil, { 'xlink:href' => info_note.value_at }
         elsif info_note.type == 'record information'
           xml.recordInfoNote info_note.value
         end
@@ -53,16 +56,14 @@ module ToMods
     end
 
     def build_content_source
-      Array(admin_metadata.contributor).each do |contributor|
-        source = contributor.name.first
+      Array(admin_metadata['contributor']).each do |contributor|
+        source = CocinaDisplay::Contributors::Contributor.new(contributor).names.first
         xml.recordContentSource source.code || source.value, with_uri_info(source)
       end
     end
 
     def build_description_standard
-      return if admin_metadata.metadataStandard.blank?
-
-      admin_metadata.metadataStandard.each do |standard|
+      Array(admin_metadata['metadataStandard']).map { |standard| CocinaDisplay::DescriptiveValue.new(standard) }.each do |standard|
         xml.descriptionStandard standard.code || standard.value, with_uri_info(standard)
       end
     end
@@ -73,22 +74,18 @@ module ToMods
     end
 
     def build_event_for(type, tag)
-      Array(admin_metadata.event).select { |note| note.type == type }.each do |event|
-        event.date.each do |date|
-          attributes = {}.tap do |attrs|
-            attrs[:encoding] = date.encoding&.code
-          end.compact
-
-          xml.public_send(tag, date.value, attributes)
+      Array(admin_metadata['event']).select { |event| event['type'] == type }.each do |event|
+        Array(event['date']).map { |date| CocinaDisplay::DescriptiveValue.new(date) }.each do |date|
+          xml.public_send(tag, date.value, { encoding: date.encoding&.code }.compact)
         end
       end
     end
 
     def build_identifier
-      Array(admin_metadata.identifier).each do |identifier|
+      Array(admin_metadata['identifier']).map { |identifier| CocinaDisplay::Identifier.new(identifier) }.each do |identifier|
         id_attributes = {
-          displayLabel: identifier.displayLabel,
-          source: identifier.uri ? 'uri' : Cocina::Models::Mapping::FromMods::IdentifierType.mods_type_for_cocina_type(identifier.type)
+          displayLabel: identifier.display_label,
+          source: identifier.uri ? 'uri' : IdentifierType.mods_type_for_cocina_type(identifier.type)
         }.tap do |attrs|
           attrs[:invalid] = 'yes' if identifier.status == 'invalid'
         end.compact
@@ -97,27 +94,29 @@ module ToMods
     end
 
     def build_language
-      Array(admin_metadata.language).each do |language|
-        language_of_cataloging_attrs = {}
-        language_of_cataloging_attrs[:usage] = language.status if language.status
-        xml.languageOfCataloging language_of_cataloging_attrs do
-          language_attrs = with_uri_info(language, {})
+      Array(admin_metadata['language']).map { |language| CocinaDisplay::Languages::Language.new(language) }.each do |language|
+        xml.languageOfCataloging({ usage: language.status }.compact) do
+          language_attrs = with_uri_info(language)
+          # Language#to_s would decode a missing value from the code, but MODS only records the cocina value.
           xml.languageTerm language.value, language_attrs.merge(type: 'text') if language.value
           xml.languageTerm language.code, language_attrs.merge(type: 'code') if language.code
           if language.script
-            script_attrs = with_uri_info(language.script, {})
-            xml.scriptTerm language.script.value, script_attrs.merge(type: 'text')
-            xml.scriptTerm language.script.code, script_attrs.merge(type: 'code')
+            script = CocinaDisplay::DescriptiveValue.new(language.script.cocina)
+            script_attrs = with_uri_info(script)
+            xml.scriptTerm script.value, script_attrs.merge(type: 'text')
+            xml.scriptTerm script.code, script_attrs.merge(type: 'code')
           end
         end
       end
     end
 
-    def with_uri_info(cocina, xml_attrs = {})
-      xml_attrs[:valueURI] = cocina.uri
-      xml_attrs[:authorityURI] = cocina.source&.uri
-      xml_attrs[:authority] = cocina.source&.code
-      xml_attrs.compact
+    # @param [CocinaDisplay::DescriptiveValue] node
+    def with_uri_info(node)
+      {
+        valueURI: node.uri,
+        authorityURI: node.source&.uri,
+        authority: node.source&.code
+      }.compact
     end
   end
 end

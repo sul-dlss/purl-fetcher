@@ -2,21 +2,27 @@
 
 module ToMods
   # Maps parts from cocina to MODS XML
+  #
+  # NOTE: CocinaDisplay only exposes part notes as flattened values (NoteValue#values_by_type),
+  # which loses the grouping into MODS detail and extent elements, so the grouped and structured
+  # values are walked here.
   class PartWriter
+    DETAIL_TYPES = %w[number caption title].freeze
+    OTHER_TYPES = %w[text date].freeze
+
     # @params [Nokogiri::XML::Builder] xml
-    # @params [Array<Cocina::Models::DescriptiveValue>] part_note
-    # @params [IdGenerator] id_generator
+    # @params [Hash] part_note
     def self.write(xml:, part_note:)
       new(xml: xml, part_note: part_note).write
     end
 
     def initialize(xml:, part_note:)
       @xml = xml
-      @note = part_note
+      @note = CocinaDisplay::DescriptiveValue.new(part_note)
     end
 
     def write
-      if note.groupedValue.present?
+      if note.grouped?
         write_grouped_value
       else
         write_structured_value
@@ -25,20 +31,13 @@ module ToMods
 
     private
 
-    attr_reader :xml, :note
+    # @return [CocinaDisplay::DescriptiveValue]
+    attr_reader :note
+    attr_reader :xml
 
     def write_grouped_value
       xml.part do
-        attrs = {
-          type: find_value(note.groupedValue, 'detail type')
-        }.compact
-
-        detail_values = detail_values_for(note)
-        if detail_values.present?
-          xml.detail attrs do
-            detail_values.each { |detail_value| write_part_note_value(detail_value) }
-          end
-        end
+        write_detail(note)
         other_note_values_for(note).each { |other_value| write_part_note_value(other_value) }
         write_extent_for(note)
       end
@@ -46,37 +45,34 @@ module ToMods
 
     def write_structured_value
       xml.part do
-        note.structuredValue.each do |note_value|
-          attrs = {
-            type: find_value(note_value.groupedValue, 'detail type')
-          }.compact
-
-          detail_values = detail_values_for(note_value)
-          if detail_values.present?
-            xml.detail attrs do
-              detail_values.each { |detail_value| write_part_note_value(detail_value) }
-            end
-          end
+        note.structured_values.each do |note_value|
+          write_detail(note_value)
           write_part_note_value(note_value) if other_note?(note_value)
           write_extent_for(note_value)
         end
       end
     end
 
-    def write_extent_for(note_value)
-      list_value = find_value(note_value.groupedValue, 'list')
-      structured_values = note_value.groupedValue&.find do |value|
-                            value.structuredValue.present?
-                          end&.structuredValue
-      if structured_values
-        start_value = find_value(structured_values, 'start')
-        end_value = find_value(structured_values, 'end')
+    def write_detail(note_value)
+      grouped_values = note_value.grouped_values
+      detail_values = grouped_values.select { |value| DETAIL_TYPES.include?(value.type) }
+      return if detail_values.blank?
+
+      attrs = { type: value_of_type(grouped_values, 'detail type') }.compact
+      xml.detail attrs do
+        detail_values.each { |detail_value| write_part_note_value(detail_value) }
       end
+    end
+
+    def write_extent_for(note_value)
+      grouped_values = note_value.grouped_values
+      list_value = value_of_type(grouped_values, 'list')
+      structured_values = grouped_values.find(&:structured?)&.structured_values
+      start_value = value_of_type(structured_values, 'start')
+      end_value = value_of_type(structured_values, 'end')
       return unless list_value || start_value || end_value
 
-      extent_attrs = {
-        unit: find_value(note_value.groupedValue, 'extent unit')
-      }.compact
+      extent_attrs = { unit: value_of_type(grouped_values, 'extent unit') }.compact
 
       xml.extent extent_attrs do
         xml.list list_value if list_value
@@ -85,20 +81,18 @@ module ToMods
       end
     end
 
-    def find_value(values, type)
-      values&.find { |value| value.type == type }&.value
-    end
-
-    def detail_values_for(note_value)
-      note_value.groupedValue&.select { |value| %w[number caption title].include?(value.type) }
-    end
-
     def other_note_values_for(note_value)
-      note_value.groupedValue&.select { |value| other_note?(value) }
+      note_value.grouped_values.select { |value| other_note?(value) }
     end
 
     def other_note?(value)
-      %w[text date].include?(value.type)
+      OTHER_TYPES.include?(value.type)
+    end
+
+    # @param [Array<CocinaDisplay::DescriptiveValue>, nil] values
+    # @return [String, nil] the value of the first member with the given type
+    def value_of_type(values, type)
+      Array(values).find { |value| value.type == type }&.value
     end
 
     def write_part_note_value(value)

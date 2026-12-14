@@ -41,8 +41,10 @@ module ToMods
       'marker' => 'marker'
     }.freeze
 
+    OTHER_TYPE_NOTE = 'other relation type'
+
     # @params [Nokogiri::XML::Builder] xml
-    # @params [Array<Cocina::Models::RelatedResource>] related_resources
+    # @params [Array<Hash>] related_resources
     # @param [string] druid
     # @param [IdGenerator] id_generator
     def self.write(xml:, related_resources:, druid:, id_generator:)
@@ -57,15 +59,19 @@ module ToMods
     end
 
     def write
-      filtered_related_resources.each do |(attributes, new_related, _orig_related)|
-        xml.relatedItem attributes do
-          ModsWriter.write(xml: xml, description: new_related, druid: druid,
-                           id_generator: id_generator)
+      related_resources.each do |related|
+        if (value_at = CocinaDisplay::DescriptiveValue.new(related).value_at)
+          deferred_links << value_at
+          next
+        end
+
+        xml.relatedItem attributes_for(related) do
+          ModsWriter.write(xml: xml, record: related_record_for(related), druid: druid, id_generator: id_generator)
         end
       end
 
-      related_resources.filter(&:valueAt).each do |related_resource|
-        xml.relatedItem nil, { 'xlink:href' => related_resource.valueAt }
+      deferred_links.each do |value_at|
+        xml.relatedItem nil, { 'xlink:href' => value_at }
       end
     end
 
@@ -73,34 +79,32 @@ module ToMods
 
     attr_reader :xml, :related_resources, :druid, :id_generator
 
-    def filtered_related_resources
-      related_resources.filter_map do |related|
-        next if related.valueAt
-
-        other_type_note = other_type_note_for(related)
-
-        # Filter notes
-        related_hash = related.to_h
-        new_notes = related_hash.fetch(:note, []).reject { |note| note[:type] == 'other relation type' }
-        related_hash[:note] = new_notes.empty? ? nil : new_notes
-        next if related_hash.empty?
-
-        new_related = Cocina::Models::RelatedResource.new(related_hash.compact)
-
-        [attributes_for(related, other_type_note), new_related, related]
-      end
+    # relatedItems that only link to another record are written after the others
+    def deferred_links
+      @deferred_links ||= []
     end
 
-    def attributes_for(related, other_type_note)
+    # The related resource, without the note that is mapped to relatedItem attributes,
+    # as a CocinaDisplay record that can be written like a description.
+    # @return [CocinaDisplay::RelatedResource]
+    def related_record_for(related)
+      notes = Array(related['note']).reject { |note| note['type'] == OTHER_TYPE_NOTE }
+      CocinaDisplay::RelatedResource.new(related.merge('note' => notes))
+    end
+
+    def attributes_for(related)
+      resource = CocinaDisplay::DescriptiveValue.new(related)
+      other_type_note = resource.notes.find { |note| note.type == OTHER_TYPE_NOTE }
+      type = resource.type
       {}.tap do |attrs|
-        if related.type
-          if (mapped_type = TYPES[related.type])
+        if type
+          if (mapped_type = TYPES[type])
             attrs[:type] = mapped_type
-          elsif OTHER_TYPES.include?(related.type)
-            attrs[:otherType] = related.type
+          elsif OTHER_TYPES.include?(type)
+            attrs[:otherType] = type
           end
         end
-        attrs[:displayLabel] = related.displayLabel
+        attrs[:displayLabel] = resource.display_label
 
         if other_type_note
           attrs[:otherType] = other_type_note.value
@@ -108,12 +112,6 @@ module ToMods
           attrs[:otherTypeAuth] = other_type_note.source&.value
         end
       end.compact
-    end
-
-    def other_type_note_for(related)
-      return nil if related.note.blank?
-
-      related.note.find { |note| note.type == 'other relation type' }
     end
   end
 end
